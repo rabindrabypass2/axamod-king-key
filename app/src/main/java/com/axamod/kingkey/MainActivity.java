@@ -1,16 +1,25 @@
 package com.axamod.kingkey;
 
 import android.annotation.SuppressLint;
-import android.content.Context;
+import android.app.Dialog;
+import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
 import android.webkit.CookieManager;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -27,8 +36,10 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -40,33 +51,31 @@ public class MainActivity extends AppCompatActivity {
     private static final String TARGET_URL = "https://monteolympus.com/s/king_cheats-register_update";
     private static final String TELEGRAM_CHANNEL_1_URL = "https://t.me/+1XCtLumyyzg0YThl";
     private static final String TELEGRAM_CHANNEL_2_URL = "https://t.me/+EoHvZF85dj8zYjc1";
-    private static final String PREFS_NAME = "AxaModKingKeyPrefs";
-    private static final String KEY_TELEGRAM_JOINED = "is_telegram_joined";
     private static final String CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36";
 
     private WebView webView;
     private ProgressBar progressBar;
-    private TextView tvSubStatus;
     private LinearLayout lockOverlay;
-    private Button btnJoinTelegramOverlay1;
-    private Button btnJoinTelegramOverlay2;
-    private Button btnVerifyJoined;
-    private Button btnExitApp;
-    private Button btnTelegramTop;
-    private Button btnReload;
+    private Dialog gateDialog;
+    private TextView tvDialogTitle;
+    private Button btnDialogJoin1;
+    private Button btnDialogJoin2;
+    private Button btnDialogUnlock;
+    private Button btnDialogExit;
 
     private boolean hasClickedJoin1 = false;
     private boolean hasClickedJoin2 = false;
     private boolean isUnlocked = false;
+    private boolean awaitingTelegramReturn = false;
     private boolean mainFrameError = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private static final String WEBDRIVER_SPOOF_JS =
             "(function(){try{Object.defineProperty(navigator,'webdriver',{get:function(){return false;},configurable:true});}catch(e){}})();";
 
-    // Bookmarklet script pointing to the AXA MOD worker
+    // Bookmarklet loader pointing to the AXA MOD worker
     private static final String BYPASS_SCRIPT =
             "(function(){" +
             "  try {" +
@@ -84,143 +93,194 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        enableFullscreen();
         setContentView(R.layout.activity_main);
 
         webView = findViewById(R.id.webView);
         progressBar = findViewById(R.id.progressBar);
-        tvSubStatus = findViewById(R.id.tvSubStatus);
         lockOverlay = findViewById(R.id.lockOverlay);
-        btnJoinTelegramOverlay1 = findViewById(R.id.btnJoinTelegramOverlay1);
-        btnJoinTelegramOverlay2 = findViewById(R.id.btnJoinTelegramOverlay2);
-        btnVerifyJoined = findViewById(R.id.btnVerifyJoined);
-        btnExitApp = findViewById(R.id.btnExitApp);
-        btnTelegramTop = findViewById(R.id.btnTelegramTop);
-        btnReload = findViewById(R.id.btnReload);
 
-        setupButtons();
+        // Always lock on every launch so the Telegram gate cannot be skipped across opens
+        isUnlocked = false;
+        hasClickedJoin1 = false;
+        hasClickedJoin2 = false;
+
         setupWebView();
-
-        checkTelegramLock();
+        showMandatoryTelegramDialog();
     }
 
-    private void setupButtons() {
-        btnJoinTelegramOverlay1.setOnClickListener(v -> openTelegramChannel(1, TELEGRAM_CHANNEL_1_URL));
-        btnJoinTelegramOverlay2.setOnClickListener(v -> openTelegramChannel(2, TELEGRAM_CHANNEL_2_URL));
-        btnTelegramTop.setOnClickListener(v -> showTelegramChooser());
-
-        btnVerifyJoined.setOnClickListener(v -> {
-            if (!hasClickedJoin1 || !hasClickedJoin2) {
-                Toast.makeText(MainActivity.this, "Please join BOTH Telegram channels first!", Toast.LENGTH_LONG).show();
-            } else {
-                unlockAndLoadApp();
-            }
-        });
-
-        btnExitApp.setOnClickListener(v -> finishAffinity());
-
-        btnReload.setOnClickListener(v -> {
-            if (isUnlocked) {
-                String current = webView.getUrl();
-                if (current == null || current.isEmpty() || "about:blank".equals(current)) {
-                    tvSubStatus.setText("Loading...");
-                    webView.loadUrl(TARGET_URL);
-                } else {
-                    tvSubStatus.setText("Reloading...");
-                    webView.reload();
-                }
-            } else {
-                Toast.makeText(MainActivity.this, "Join our Telegram channel first to use this app!", Toast.LENGTH_SHORT).show();
-            }
-        });
-
-        btnReload.setOnLongClickListener(v -> {
-            if (isUnlocked && webView != null) {
-                tvSubStatus.setText("Home...");
-                webView.loadUrl(TARGET_URL);
-                Toast.makeText(this, "Returning to King Key start page", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        });
+    @Override
+    protected void onResume() {
+        super.onResume();
+        awaitingTelegramReturn = false;
     }
 
-    private void checkTelegramLock() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        boolean previouslyJoined = prefs.getBoolean(KEY_TELEGRAM_JOINED, false);
-
-        if (previouslyJoined) {
-            unlockAndLoadApp();
-        } else {
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (!awaitingTelegramReturn && isUnlocked) {
+            isUnlocked = false;
+            hasClickedJoin1 = false;
+            hasClickedJoin2 = false;
+            if (webView != null) {
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+            }
             showMandatoryTelegramDialog();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            enableFullscreen();
+        }
+    }
+
+    private void enableFullscreen() {
+        Window window = getWindow();
+        if (window == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        if (controller != null) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
         }
     }
 
     private void showMandatoryTelegramDialog() {
         isUnlocked = false;
-        lockOverlay.setVisibility(View.VISIBLE);
-        tvSubStatus.setText("Action Required: Join Telegram");
+        if (webView != null) {
+            webView.setVisibility(View.GONE);
+        }
+        if (lockOverlay != null) {
+            lockOverlay.setVisibility(View.VISIBLE);
+        }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("Join Official Telegram");
-        builder.setMessage("You must join both official Telegram channels to get your key and use AXA MOD KING KEY.\n\nPlease join both channels to unlock access.");
-        builder.setCancelable(false);
+        if (gateDialog != null && gateDialog.isShowing()) {
+            return;
+        }
 
-        builder.setPositiveButton("Join Ch 1", (dialog, which) -> openTelegramChannel(1, TELEGRAM_CHANNEL_1_URL));
+        gateDialog = new Dialog(this);
+        gateDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        gateDialog.setContentView(R.layout.dialog_telegram_gate);
+        gateDialog.setCancelable(false);
+        gateDialog.setCanceledOnTouchOutside(false);
 
-        builder.setNeutralButton("Join Ch 2", (dialog, which) -> openTelegramChannel(2, TELEGRAM_CHANNEL_2_URL));
+        Window dialogWindow = gateDialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.88);
+            dialogWindow.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
 
-        builder.setNegativeButton("I Have Joined Both", (dialog, which) -> {
+        tvDialogTitle = gateDialog.findViewById(R.id.tvDialogTitle);
+        btnDialogJoin1 = gateDialog.findViewById(R.id.btnDialogJoin1);
+        btnDialogJoin2 = gateDialog.findViewById(R.id.btnDialogJoin2);
+        btnDialogUnlock = gateDialog.findViewById(R.id.btnDialogUnlock);
+        btnDialogExit = gateDialog.findViewById(R.id.btnDialogExit);
+
+        startTitleBlinkAnimation();
+        updateUnlockButtonState();
+
+        btnDialogJoin1.setOnClickListener(v -> openTelegramChannel(1, TELEGRAM_CHANNEL_1_URL));
+        btnDialogJoin2.setOnClickListener(v -> openTelegramChannel(2, TELEGRAM_CHANNEL_2_URL));
+
+        btnDialogUnlock.setOnClickListener(v -> {
             if (hasClickedJoin1 && hasClickedJoin2) {
                 unlockAndLoadApp();
+            } else if (!hasClickedJoin1 && !hasClickedJoin2) {
+                Toast.makeText(MainActivity.this, "Join both Telegram Channel 1 & Channel 2 first!", Toast.LENGTH_SHORT).show();
+            } else if (!hasClickedJoin1) {
+                Toast.makeText(MainActivity.this, "Please join Telegram Channel 1 first!", Toast.LENGTH_SHORT).show();
             } else {
-                Toast.makeText(MainActivity.this, "Please join both Channel 1 & Channel 2 first!", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "Please join Telegram Channel 2 first!", Toast.LENGTH_SHORT).show();
             }
         });
 
-        AlertDialog dialog = builder.create();
-        dialog.setCanceledOnTouchOutside(false);
-        dialog.show();
+        btnDialogExit.setOnClickListener(v -> {
+            dismissGateDialog();
+            finishAffinity();
+        });
+
+        gateDialog.setOnKeyListener((DialogInterface dialog, int keyCode, KeyEvent event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                dismissGateDialog();
+                finishAffinity();
+                return true;
+            }
+            return false;
+        });
+
+        gateDialog.show();
     }
 
-    private void showTelegramChooser() {
-        String[] items = new String[]{"Official Telegram Channel 1", "Official Telegram Channel 2"};
-        new AlertDialog.Builder(this)
-                .setTitle("Open Telegram")
-                .setItems(items, (dialog, which) -> {
-                    if (which == 0) {
-                        openTelegramChannel(1, TELEGRAM_CHANNEL_1_URL);
-                    } else {
-                        openTelegramChannel(2, TELEGRAM_CHANNEL_2_URL);
-                    }
-                })
-                .show();
+    private void startTitleBlinkAnimation() {
+        if (tvDialogTitle == null) return;
+        tvDialogTitle.clearAnimation();
+        AlphaAnimation blink = new AlphaAnimation(1.0f, 0.15f);
+        blink.setDuration(550);
+        blink.setRepeatMode(Animation.REVERSE);
+        blink.setRepeatCount(Animation.INFINITE);
+        tvDialogTitle.startAnimation(blink);
+    }
+
+    private void dismissGateDialog() {
+        if (tvDialogTitle != null) {
+            tvDialogTitle.clearAnimation();
+        }
+        if (gateDialog != null && gateDialog.isShowing()) {
+            try {
+                gateDialog.dismiss();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void updateUnlockButtonState() {
+        if (btnDialogUnlock == null) return;
+        boolean ready = hasClickedJoin1 && hasClickedJoin2;
+        btnDialogUnlock.setAlpha(ready ? 1.0f : 0.45f);
+        btnDialogUnlock.setText(ready ? "Unlock App Now" : "I Have Joined Both (Unlock)");
     }
 
     private void openTelegramChannel(int channelNum, String url) {
-        if (channelNum == 1) {
-            hasClickedJoin1 = true;
-            btnJoinTelegramOverlay1.setText("1. Channel 1 Opened");
-        } else {
-            hasClickedJoin2 = true;
-            btnJoinTelegramOverlay2.setText("2. Channel 2 Opened");
-        }
         try {
+            awaitingTelegramReturn = true;
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             startActivity(intent);
+            if (channelNum == 1) {
+                hasClickedJoin1 = true;
+                if (btnDialogJoin1 != null) btnDialogJoin1.setText("Channel 1 Opened");
+            } else {
+                hasClickedJoin2 = true;
+                if (btnDialogJoin2 != null) btnDialogJoin2.setText("Channel 2 Opened");
+            }
+            updateUnlockButtonState();
         } catch (Exception e) {
-            Toast.makeText(this, "Could not open Telegram: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Install Telegram or browser to join channel!", Toast.LENGTH_LONG).show();
         }
     }
 
     private void unlockAndLoadApp() {
+        if (!hasClickedJoin1 || !hasClickedJoin2) {
+            return;
+        }
         isUnlocked = true;
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_TELEGRAM_JOINED, true).apply();
-
-        lockOverlay.setVisibility(View.GONE);
-        tvSubStatus.setText("Ready");
-        Toast.makeText(this, "Access Unlocked! Loading AXA MOD KING KEY...", Toast.LENGTH_SHORT).show();
-
-        webView.loadUrl(TARGET_URL);
+        dismissGateDialog();
+        if (lockOverlay != null) {
+            lockOverlay.setVisibility(View.GONE);
+        }
+        if (webView != null) {
+            webView.setVisibility(View.VISIBLE);
+            webView.loadUrl(TARGET_URL);
+        }
+        Toast.makeText(this, "Access Unlocked! Loading...", Toast.LENGTH_SHORT).show();
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -252,6 +312,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
+                if (!isUnlocked) return;
                 if (newProgress < 100) {
                     progressBar.setVisibility(View.VISIBLE);
                     progressBar.setProgress(newProgress);
@@ -292,9 +353,12 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (!isUnlocked) {
+                    view.stopLoading();
+                    return;
+                }
                 mainFrameError = false;
                 if (url != null && !"about:blank".equals(url)) {
-                    tvSubStatus.setText("Connecting: " + extractHost(url));
                     view.evaluateJavascript(WEBDRIVER_SPOOF_JS, null);
                     injectBypassScript();
                 }
@@ -303,12 +367,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
-                if (url == null || "about:blank".equals(url) || mainFrameError) {
+                if (!isUnlocked || url == null || "about:blank".equals(url) || mainFrameError) {
                     return;
                 }
-                tvSubStatus.setText("Active: " + extractHost(url));
                 injectBypassScript();
-
                 handler.postDelayed(() -> injectBypassScript(), 1500);
                 handler.postDelayed(() -> injectBypassScript(), 3500);
             }
@@ -328,15 +390,13 @@ public class MainActivity extends AppCompatActivity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
                     mainFrameError = true;
-                    String failingUrl = request.getUrl() != null ? request.getUrl().toString() : "";
-                    tvSubStatus.setText("Connection Error: " + extractHost(failingUrl));
                 }
             }
         });
     }
 
     private boolean handleNavigation(WebView view, String url) {
-        if (url == null || url.isEmpty()) {
+        if (!isUnlocked || url == null || url.isEmpty()) {
             return true;
         }
         String lower = url.toLowerCase(Locale.ROOT);
@@ -362,18 +422,6 @@ public class MainActivity extends AppCompatActivity {
         return !(lower.startsWith("http://") || lower.startsWith("https://"));
     }
 
-    private String extractHost(String url) {
-        if (url == null || url.isEmpty()) {
-            return "";
-        }
-        try {
-            String host = Uri.parse(url).getHost();
-            return host != null ? host : url;
-        } catch (Exception e) {
-            return url;
-        }
-    }
-
     private void injectBypassScript() {
         if (!isUnlocked || webView == null) return;
         webView.evaluateJavascript(BYPASS_SCRIPT, null);
@@ -382,6 +430,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        dismissGateDialog();
         super.onDestroy();
     }
 
