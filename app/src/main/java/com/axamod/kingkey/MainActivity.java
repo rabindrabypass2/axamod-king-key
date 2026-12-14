@@ -75,20 +75,27 @@ public class MainActivity extends AppCompatActivity {
     private static final String WEBDRIVER_SPOOF_JS =
             "(function(){try{Object.defineProperty(navigator,'webdriver',{get:function(){return false;},configurable:true});}catch(e){}})();";
 
-    // Bookmarklet loader pointing to the AXA MOD worker
+    // Bookmarklet loader with fallback mirrors pointing to axa.js / AXA MOD workers
     private static final String BYPASS_SCRIPT =
-            "(function(){" +
-            "  try {" +
-            "    var t = (document.title || '').toLowerCase();" +
-            "    var b = document.body ? (document.body.innerText || '') : '';" +
-            "    if (t.indexOf('just a moment') !== -1 || b.indexOf('Performing security verification') !== -1 || document.querySelector('#challenge-form')) return;" +
-            "    if (window.__axamodEngineRunning && document.getElementById('my-name-banner')) return;" +
-            "    if (document.querySelector('script[src*=\"axamod.rabindrabypass2.workers.dev\"]')) return;" +
-            "    var s = document.createElement('script');" +
-            "    s.src = 'https://axamod.rabindrabypass2.workers.dev/?host=' + encodeURIComponent(location.hostname);" +
-            "    (document.head || document.documentElement).appendChild(s);" +
-            "  } catch(err) {}" +
-            "})();";
+            "(()=>{try{" +
+            "var t=(document.title||'').toLowerCase();" +
+            "var b=document.body?(document.body.innerText||''):'';" +
+            "if(t.indexOf('just a moment')!==-1||b.indexOf('Performing security verification')!==-1||document.querySelector('#challenge-form'))return;" +
+            "if(window.__axamodEngineRunning&&document.getElementById('my-name-banner'))return;" +
+            "if(window.__axamodLoaderRan)return;window.__axamodLoaderRan=true;" +
+            "var h=encodeURIComponent(location.hostname)," +
+            "u=['https://rabindrabypass.pages.dev/e/axa.js'," +
+            "'https://bhootbypass.pages.dev/e/axa.js'," +
+            "'https://rabindrabypass2.pages.dev/e/axa.js'," +
+            "'https://rabindrabypass3.pages.dev/e/axa.js'," +
+            "'https://rabindrabypass4.pages.dev/e/axa.js'," +
+            "'https://rabindrabypass5.pages.dev/e/axa.js'," +
+            "'https://rabindrabypass6.pages.dev/e/axa.js'," +
+            "'https://axamod.rabindra00100.workers.dev/?host='+h," +
+            "'https://axamod.rabindrabypass2.workers.dev/?host='+h],i=0;" +
+            "function n(){if(i>=u.length)return;var s=document.createElement('script');s.src=u[i++];s.onerror=n;(document.head||document.documentElement).appendChild(s);}" +
+            "n();" +
+            "}catch(err){}})();";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
